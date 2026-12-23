@@ -269,6 +269,7 @@ public static class Analytics
     {
         string[] names = { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб" };
         return snap.Visits
+            .Where(v => v.HasAttendance) // итоговые контрольные — не занятия
             .GroupBy(v => DateTime.Parse(v.DateVisit, CultureInfo.InvariantCulture).DayOfWeek)
             .Where(g => (int)g.Key is >= 1 and <= 6)
             .Select(g => new WeekdayRate(
@@ -338,10 +339,11 @@ public static class Analytics
         double? knowledge = wSum >= 5 ? ((wGpa / wSum - 1) / 4) * 100 : null;
 
         // Дисциплина: 60% посещаемость + 40% своевременность ДЗ (один фактор — переменные скоррелированы)
-        double attend = snap.Visits.Count == 0
-            ? 0 : 100.0 * snap.Visits.Count(v => v.StatusWas is 1 or 2) / snap.Visits.Count;
+        var lessons = snap.Visits.Where(v => v.HasAttendance).ToList(); // итоговые контрольные — не занятия
+        double attend = lessons.Count == 0
+            ? 0 : 100.0 * lessons.Count(v => v.StatusWas is 1 or 2) / lessons.Count;
         double onTime = HwOnTimeShare(snap) ?? attend / 100;
-        double? discipline = snap.Visits.Count >= 10 ? 100 * (0.6 * attend / 100 + 0.4 * onTime) : null;
+        double? discipline = lessons.Count >= 10 ? 100 * (0.6 * attend / 100 + 0.4 * onTime) : null;
 
         // Самостоятельность: разрыв «классная+домашняя» vs «контрольная+лаба/практика»
         var cw = Marks(v => v.ClassWork ?? v.HomeWork);

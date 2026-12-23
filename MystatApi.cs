@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace TopJournal;
 
@@ -84,38 +85,72 @@ public sealed class MystatApi
 
     // ------------------------------------------------------------------ data
 
-    async Task<T?> GetAsync<T>(string ep, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, string? query = null)
-        where T : class
+    async Task<string> GetStringAsync(string ep, string? query)
     {
         if (_tokens is null) throw new InvalidOperationException("не авторизован");
         var url = query is null ? ep : $"{ep}?{query}";
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _tokens.AccessToken);
         using var resp = await _http.SendAsync(req);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync();
-        return JsonSerializer.Deserialize(body, typeInfo);
+        if (!resp.IsSuccessStatusCode)
+            throw new HttpRequestException($"сервер журнала: HTTP {(int)resp.StatusCode} ({ep})", null, resp.StatusCode);
+        return await resp.Content.ReadAsStringAsync();
     }
 
-    public Task<List<VisitDto>?> GetVisitsAsync() =>
-        GetAsync("progress/operations/student-visits", AppJson.Default.ListVisitDto);
-
-    public Task<List<HomeworkDto>?> GetHomeworkAsync(int? status = null) =>
-        GetAsync("homework/operations/list", AppJson.Default.ListHomeworkDto,
-            status is null ? null : $"status={status}");
-
-    public async Task<Dictionary<int, int>> GetCountersAsync()
+    /// <summary>
+    /// Список читаем по одной записи: запись неожиданного вида (в журнале появился новый тип
+    /// отметки) пропускается и попадает в лог, а не роняет всю синхронизацию.
+    /// 22.12.2026 итоговая контрольная с null-полями именно так и ломала обновления.
+    /// </summary>
+    static List<T> ReadLenient<T>(string body, JsonTypeInfo<T> itemTypeInfo, string name) where T : class
     {
-        var rows = await GetAsync("count/homework", AppJson.Default.ListCounterDto) ?? new List<CounterDto>();
-        return rows.ToDictionary(r => r.CounterType, r => r.Counter);
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            throw new JsonException($"{name}: ожидался массив, пришло {doc.RootElement.ValueKind}");
+
+        var list = new List<T>();
+        int index = 0, skipped = 0;
+        foreach (var element in doc.RootElement.EnumerateArray())
+        {
+            try
+            {
+                if (element.Deserialize(itemTypeInfo) is { } item) list.Add(item);
+            }
+            catch (JsonException ex)
+            {
+                skipped++;
+                AppLog.Warn($"{name}[{index}] запись пропущена: {ex.Message}");
+            }
+            index++;
+        }
+        if (skipped > 0)
+            AppLog.Warn($"{name}: пропущено записей {skipped} из {index}");
+        // не затираем сохранённые данные пустотой, если не разобралась ни одна запись
+        if (index > 0 && list.Count == 0)
+            throw new JsonException($"{name}: не разобралась ни одна запись из {index}");
+        return list;
     }
 
-    public Task<List<ScheduleDto>?> GetScheduleRangeAsync(DateTime start, DateTime end) =>
-        GetAsync("schedule/operations/get-by-date-range", AppJson.Default.ListScheduleDto,
-            $"date_start={start:yyyy-MM-dd}&date_end={end:yyyy-MM-dd}");
+    public async Task<List<VisitDto>> GetVisitsAsync() =>
+        ReadLenient(await GetStringAsync("progress/operations/student-visits", null),
+            AppJson.Default.VisitDto, "student-visits");
 
-    public Task<UserInfo?> GetUserInfoAsync() =>
-        GetAsync("settings/user-info", AppJson.Default.UserInfo);
+    public async Task<List<HomeworkDto>> GetHomeworkAsync(int? status = null) =>
+        ReadLenient(await GetStringAsync("homework/operations/list", status is null ? null : $"status={status}"),
+            AppJson.Default.HomeworkDto, $"homework status={status}");
+
+    public async Task<Dictionary<int, int>> GetCountersAsync() =>
+        ReadLenient(await GetStringAsync("count/homework", null), AppJson.Default.CounterDto, "count/homework")
+            .GroupBy(r => r.CounterType) // один тип — одна строка
+            .ToDictionary(g => g.Key, g => g.Last().Counter);
+
+    public async Task<List<ScheduleDto>> GetScheduleRangeAsync(DateTime start, DateTime end) =>
+        ReadLenient(await GetStringAsync("schedule/operations/get-by-date-range",
+                $"date_start={start:yyyy-MM-dd}&date_end={end:yyyy-MM-dd}"),
+            AppJson.Default.ScheduleDto, "schedule");
+
+    public async Task<UserInfo?> GetUserInfoAsync() =>
+        JsonSerializer.Deserialize(await GetStringAsync("settings/user-info", null), AppJson.Default.UserInfo);
 
     public Tokens? CurrentTokens => _tokens;
 }

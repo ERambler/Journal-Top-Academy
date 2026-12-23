@@ -111,10 +111,20 @@ public static class Store
     /// <summary>Посещаемость с учётом отпуск/больничный (для шапки и виджета).</summary>
     public static double AttendancePct(Context ctx, Snapshot snap)
     {
-        var visits = EffectiveVisits(ctx, snap);
+        var visits = EffectiveVisits(ctx, snap).Where(v => v.HasAttendance).ToList(); // итоговые контрольные — не занятия
         if (visits.Count == 0) return 0;
         return 100.0 * visits.Count(v => v.StatusWas is 1 or 2) / visits.Count;
     }
+
+    // ------------------------------------------------- состояние синхронизации
+
+    /// <summary>Причина последней неудачной синхронизации (null — последняя прошла успешно). Для шапки и виджета.</summary>
+    public static string? GetSyncError(Context ctx) =>
+        ctx.GetSharedPreferences(PrefsName, FileCreationMode.Private)!.GetString("sync_error", null);
+
+    public static void SetSyncError(Context ctx, string? text) =>
+        ctx.GetSharedPreferences(PrefsName, FileCreationMode.Private)!.Edit()!
+            .PutString("sync_error", text).Apply();
 
     // ----------------------------------------------- виденные оценки / опции
 

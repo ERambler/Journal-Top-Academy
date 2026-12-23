@@ -32,5 +32,9 @@
   <color name="hwCheckBg">#EDEFF7</color>
   <color name="hwCheckInk">#6B7280</color>
 
+  <!-- итоговая контрольная — светло-красным, экзамен/зачёт — жирным красным -->
+  <color name="markFinal">#EF5350</color>
+  <color name="exam">#C62828</color>
+
   <color name="markNew">#FFF3B0</color>
 </resources>

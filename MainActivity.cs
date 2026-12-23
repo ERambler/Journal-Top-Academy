@@ -262,10 +262,10 @@ public class MainActivity : Activity
         syncNow.Click += async (_, _) =>
         {
             Toast.MakeText(this, "Синхронизация…", ToastLength.Short)?.Show();
-            try { await SyncService.SyncNowAsync(this); }
+            try { await SyncService.SyncNowAsync(this, "настройки"); }
             catch (Exception ex)
             {
-                Toast.MakeText(this, "Ошибка: " + ex.Message, ToastLength.Long)?.Show();
+                Toast.MakeText(this, "Ошибка: " + SyncService.Describe(ex), ToastLength.Long)?.Show();
                 return;
             }
             RebuildAfterSettingsChange();
@@ -426,7 +426,11 @@ public class MainActivity : Activity
         catch (Exception ex)
         {
             RunOnUiThread(() =>
-                Toast.MakeText(this, "Ошибка: " + ex.Message, ToastLength.Long)?.Show());
+            {
+                var snap = Store.LoadSnapshot(this);
+                if (snap is not null) Render(snap); // ⚠ с причиной — в шапке
+                Toast.MakeText(this, "Ошибка: " + SyncService.Describe(ex), ToastLength.Long)?.Show();
+            });
         }
         finally
         {
@@ -463,7 +467,12 @@ public class MainActivity : Activity
         _snap = snap;
         _seenMarks = Store.GetSeenMarks(this);
         _name!.Text = string.IsNullOrEmpty(snap.FullName) ? "Студент" : snap.FullName;
-        _group!.Text = $"{snap.GroupName}  ·  ср. {snap.Average:0.00}  ·  посещ. {Store.AttendancePct(this, snap):0}%  ·  {snap.SavedAt}";
+        var syncError = Store.GetSyncError(this);
+        _group!.Text = $"{snap.GroupName}  ·  ср. {snap.Average:0.00}  ·  посещ. {Store.AttendancePct(this, snap):0}%  ·  {snap.SavedAt}"
+            + (syncError is null ? "" : $"\n⚠ не обновляется: {syncError}");
+        // последняя синхронизация не удалась → причина висит в шапке красным, пока не пройдёт
+        _group.SetMaxLines(syncError is null ? 1 : 2);
+        _group.SetTextColor(C(syncError is null ? Resource.Color.inkSecondary : Resource.Color.absent));
         BuildGrades(snap);
         BuildSchedule(snap);
         BuildHomework(snap);
@@ -549,43 +558,46 @@ public class MainActivity : Activity
             foreach (var d in dates)
             {
                 var cells = snap.Visits.Where(v => v.SpecName == subject && v.DateVisit == d).ToList();
-                string text = "";
-                Color color = C(Resource.Color.ink);
 
-                var marks = cells.SelectMany(c => c.Marks.Select(m => m.Mark)).ToList();
-                bool isNew = false;
-                if (marks.Count > 0)
-                {
-                    text = string.Join("·", marks);
-                    color = MarkColor(marks.Min());
-                    // новая оценка (ставят и задним числом) — светлая подсветка ячейки
-                    foreach (var c in cells)
-                        foreach (var (_, field) in c.Marks)
-                            if (!_seenMarks.Contains(Store.MarkKey(c, field)))
-                                isNew = true;
-                }
-                else if (cells.Any(c => c.StatusWas == 0))
-                {
-                    text = "П"; color = C(Resource.Color.absent);
-                }
-                else if (cells.Any(c => c.StatusWas == 2))
-                {
-                    text = "О"; color = C(Resource.Color.late);
-                }
+                // содержимое ячейки — части со своими цветами: оценки (итоговая контрольная —
+                // светло-красным, на экзамене/зачёте — жирным красным), затем П/О,
+                // затем «·Э»/«·З» — экзамен или зачёт жирным красным
+                var marks = cells.SelectMany(c => c.Marks.Select(m => (c, m.Mark, m.Field))).ToList();
+                string status = marks.Count > 0 ? ""
+                    : cells.Any(c => c.StatusWas == 0) ? "П"
+                    : cells.Any(c => c.StatusWas == 2) ? "О" : "";
+                string tag = cells.Select(c => c.EventTag).FirstOrDefault(t => t.Length > 0) ?? "";
 
+                var parts = marks.Select(m => (Text: m.Mark.ToString(), Color: MarkColor(m.c, m.Field, m.Mark))).ToList();
+                if (status.Length > 0)
+                    parts.Add((status, C(status == "П" ? Resource.Color.absent : Resource.Color.late)));
+                if (tag.Length > 0)
+                    parts.Add((tag, C(Resource.Color.exam)));
+
+                // новая оценка (ставят и задним числом) — светлая подсветка ячейки
+                bool isNew = marks.Any(m => !_seenMarks.Contains(Store.MarkKey(m.c, m.Field)));
                 // П/О в период отпуск/больничный — не считаются: серые курсивом
-                bool excluded = (text is "П" or "О") && Store.IsExcluded(this, d);
-                if (excluded) color = C(Resource.Color.inkSecondary);
+                bool excluded = status.Length > 0 && Store.IsExcluded(this, d);
+
+                string text = string.Join("·", parts.Select(p => p.Text));
+                var spannable = new SpannableString(text);
+                int offset = 0;
+                foreach (var p in parts)
+                {
+                    spannable.SetSpan(new ForegroundColorSpan(excluded ? C(Resource.Color.inkSecondary) : p.Color),
+                        offset, offset + p.Text.Length, SpanTypes.InclusiveExclusive);
+                    offset += p.Text.Length + 1; // разделитель «·»
+                }
 
                 var tv = new TextView(this)
                 {
-                    Text = text,
+                    TextFormatted = spannable,
                     TextSize = 12,
                     Gravity = GravityFlags.Center,
                 };
-                tv.SetTextColor(color);
+                tv.SetTextColor(C(Resource.Color.ink)); // разделители «·»
                 if (excluded) tv.SetTypeface(null, TypefaceStyle.Italic);
-                else if (marks.Count > 0 || text.Length > 0) tv.SetTypeface(null, TypefaceStyle.Bold);
+                else if (parts.Count > 0) tv.SetTypeface(null, TypefaceStyle.Bold);
                 tv.Background = isNew
                     ? CellDrawable(C(Resource.Color.markNew))
                     : CellDrawable(rowBg);
@@ -657,7 +669,7 @@ public class MainActivity : Activity
 
         var legend = new TextView(this)
         {
-            Text = "П — прогул · О — опоздание · серые курсивом — отпуск/больничный · подсвечено — новые оценки · тап по строке — детали",
+            Text = "П — прогул · О — опоздание · Э — экзамен · З — зачёт · светло-красным — итоговая контрольная · серые курсивом — отпуск/больничный · подсвечено — новые оценки · тап по строке — детали",
             TextSize = 10,
         };
         legend.SetTextColor(C(Resource.Color.inkSecondary));
@@ -681,6 +693,12 @@ public class MainActivity : Activity
         _ => C(Resource.Color.mark2),
     };
 
+    /// <summary>Цвет оценки: итоговая контрольная — светло-красным, экзамен/зачёт — жирным красным.</summary>
+    Color MarkColor(VisitDto v, string field, int mark) =>
+        v.IsFinalMark(field) ? C(Resource.Color.markFinal)
+        : v.Event != LessonEvent.Ordinary ? C(Resource.Color.exam)
+        : MarkColor(mark);
+
     /// <summary>Модалка предмета: средний балл + все оценки с темами занятий.</summary>
     void ShowSubject(string subject)
     {
@@ -688,7 +706,7 @@ public class MainActivity : Activity
         var visits = _snap.Visits
             .Where(v => v.SpecName == subject)
             .OrderByDescending(v => v.DateVisit)
-            .ThenBy(v => v.LessonNumber)
+            .ThenBy(v => v.LessonNumber ?? 0) // итоговые контрольные — без номера пары
             .ToList();
         var marks = visits.SelectMany(v => v.Marks.Select(m => m.Mark)).ToList();
 
@@ -710,11 +728,20 @@ public class MainActivity : Activity
 
         foreach (var v in visits)
         {
-            if (!v.Marks.Any() && v.StatusWas == 1) continue; // пустые «был» не показываем
+            bool isEvent = v.Event != LessonEvent.Ordinary;
+            if (!v.Marks.Any() && v.StatusWas == 1 && !isEvent) continue; // пустые «был» не показываем, экзамен/зачёт — показываем
             var line1 = new TextView(this) { TextSize = 12 };
             var date = DateTime.Parse(v.DateVisit, CultureInfo.InvariantCulture);
             line1.Append(DateChip(date.ToString("dd.MM")));
-            line1.Append($"  {(string.IsNullOrWhiteSpace(v.LessonTheme) ? "без темы" : v.LessonTheme)}");
+            // экзамен/зачёт — жирным красным, итоговая контрольная — светло-красным (как в таблице)
+            string theme = isEvent ? v.EventLabel : string.IsNullOrWhiteSpace(v.LessonTheme) ? "без темы" : v.LessonTheme;
+            var themeSpan = new SpannableString("  " + theme);
+            var themeColor = isEvent ? C(Resource.Color.exam)
+                : v.FinalWork is not null ? C(Resource.Color.markFinal) : C(Resource.Color.ink);
+            themeSpan.SetSpan(new ForegroundColorSpan(themeColor), 0, themeSpan.Length(), SpanTypes.InclusiveExclusive);
+            if (isEvent)
+                themeSpan.SetSpan(new StyleSpan(TypefaceStyle.Bold), 0, themeSpan.Length(), SpanTypes.InclusiveExclusive);
+            line1.Append(themeSpan);
             line1.SetTextColor(C(Resource.Color.ink));
             line1.SetPadding(0, Dp(6), 0, 0);
             box.AddView(line1);
@@ -723,7 +750,7 @@ public class MainActivity : Activity
             foreach (var (mark, field) in v.Marks)
             {
                 var s = new SpannableString($"{mark} {field}");
-                s.SetSpan(new ForegroundColorSpan(MarkColor(mark)), 0, 1, SpanTypes.InclusiveExclusive);
+                s.SetSpan(new ForegroundColorSpan(MarkColor(v, field, mark)), 0, 1, SpanTypes.InclusiveExclusive);
                 s.SetSpan(new StyleSpan(TypefaceStyle.Bold), 0, 1, SpanTypes.InclusiveExclusive);
                 line2.Append(s);
                 line2.Append("   ");

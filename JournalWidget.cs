@@ -22,8 +22,8 @@ public class JournalWidget : AppWidgetProvider
         var pending = GoAsync(); // держим receiver живым на время сети
         Task.Run(async () =>
         {
-            try { await SyncService.SyncNowAsync(context); }
-            catch { /* нет сети — не беда */ }
+            try { await SyncService.SyncNowAsync(context, "тап по виджету"); }
+            catch { /* причина уже в логе и в шапке */ }
             finally { pending.Finish(); }
         });
     }
@@ -36,8 +36,8 @@ public class JournalWidget : AppWidgetProvider
         if (Store.HasCreds(context))
             Task.Run(async () =>
             {
-                try { await SyncService.SyncNowAsync(context); }
-                catch { /* нет сети и т.п. — не беда, попробуем позже */ }
+                try { await SyncService.SyncNowAsync(context, "виджет"); }
+                catch { /* причина уже в логе и в шапке; попробуем позже */ }
             });
     }
 
@@ -72,7 +72,9 @@ public class JournalWidget : AppWidgetProvider
             else
             {
                 views.SetTextViewText(Resource.Id.wName, $"{snap.FullName} · {snap.GroupName}");
-                views.SetTextViewText(Resource.Id.wTime, "⟳ " + snap.SavedAt);
+                // ⚠ — последняя синхронизация не удалась, данные могут быть устаревшими
+                var syncError = Store.GetSyncError(context) is null ? "" : "  ⚠";
+                views.SetTextViewText(Resource.Id.wTime, "⟳ " + snap.SavedAt + syncError);
                 views.SetTextViewText(Resource.Id.wAvg, snap.Average.ToString("0.0"));
                 views.SetTextViewText(Resource.Id.wAttend,
                     $"посещаемость {Store.AttendancePct(context, snap):0}% · {Store.EffectiveVisits(context, snap).Count} занятий");

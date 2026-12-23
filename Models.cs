@@ -21,13 +21,17 @@ public class UserInfo
     [JsonPropertyName("student_id")] public int StudentId { get; set; }
 }
 
+/// <summary>Вид занятия: обычное, экзамен, зачёт (в API отдельного флага нет — только тема занятия).</summary>
+public enum LessonEvent { Ordinary, Exam, Zachot }
+
 /// <summary>GET /progress/operations/student-visits.</summary>
 public class VisitDto
 {
     [JsonPropertyName("date_visit")] public string DateVisit { get; set; } = "";
-    [JsonPropertyName("lesson_number")] public int LessonNumber { get; set; }
-    /// <summary>0 = прогул, 1 = был, 2 = опоздание.</summary>
-    [JsonPropertyName("status_was")] public int StatusWas { get; set; }
+    /// <summary>№ пары; null — запись вне расписания (итоговая контрольная за месяц).</summary>
+    [JsonPropertyName("lesson_number")] public int? LessonNumber { get; set; }
+    /// <summary>0 = прогул, 1 = был, 2 = опоздание; null — отметки посещаемости нет (итоговая контрольная).</summary>
+    [JsonPropertyName("status_was")] public int? StatusWas { get; set; }
     [JsonPropertyName("spec_id")] public int SpecId { get; set; }
     [JsonPropertyName("spec_name")] public string SpecName { get; set; } = "";
     [JsonPropertyName("teacher_name")] public string TeacherName { get; set; } = "";
@@ -39,7 +43,43 @@ public class VisitDto
     [JsonPropertyName("lab_work_mark")] public int? LabWork { get; set; }
     [JsonPropertyName("practical_work_mark")] public int? PracticalWork { get; set; }
     [JsonPropertyName("final_work_mark")] public int? FinalWork { get; set; }
-    [JsonPropertyName("final_work_mark_type")] public string? FinalWorkType { get; set; }
+    /// <summary>Код вида итоговой работы (сервер присылает число; 1 — итоговая контрольная).</summary>
+    [JsonPropertyName("final_work_mark_type")] public int? FinalWorkType { get; set; }
+
+    /// <summary>Запись — занятие с отметкой посещаемости (итоговые контрольные — не в счёт).</summary>
+    [JsonIgnore]
+    public bool HasAttendance => StatusWas.HasValue;
+
+    /// <summary>Подпись оценки за итоговую работу (код вида: 1 — итоговая контрольная).</summary>
+    public const string FinalTestLabel = "итоговая контрольная";
+    public const string FinalWorkLabel = "итоговая работа";
+
+    /// <summary>Оценка относится к итоговой работе, а не к занятию.</summary>
+    public bool IsFinalMark(string field) => field is FinalTestLabel or FinalWorkLabel;
+
+    /// <summary>
+    /// Экзамен или зачёт: отдельного флага в API нет, их выдаёт только тема занятия
+    /// («Экзамен», «ЭКЗАМЕН», «Зачёт»). «пред экзамен» и «подготовка к экзамену» — обычные занятия.
+    /// </summary>
+    [JsonIgnore]
+    public LessonEvent Event
+    {
+        get
+        {
+            var theme = (LessonTheme ?? "").Trim().ToLowerInvariant().Replace('ё', 'е').TrimEnd('.', '!', ' ');
+            if (theme == "экзамен") return LessonEvent.Exam;
+            if (theme is "зачет" or "диф. зачет" or "дифференцированный зачет") return LessonEvent.Zachot;
+            return LessonEvent.Ordinary;
+        }
+    }
+
+    /// <summary>Метка в ячейке таблицы: «Э» — экзамен, «З» — зачёт.</summary>
+    [JsonIgnore]
+    public string EventTag => Event switch { LessonEvent.Exam => "Э", LessonEvent.Zachot => "З", _ => "" };
+
+    /// <summary>Название в карточке предмета.</summary>
+    [JsonIgnore]
+    public string EventLabel => Event switch { LessonEvent.Exam => "Экзамен", LessonEvent.Zachot => "Зачёт", _ => "" };
 
     /// <summary>(значение, поле) всех ненулевых оценок записи.</summary>
     [JsonIgnore]
@@ -52,7 +92,7 @@ public class VisitDto
             if (ControlWork is int kw) yield return (kw, "контрольная");
             if (LabWork is int lw) yield return (lw, "лабораторная");
             if (PracticalWork is int pw) yield return (pw, "практическая");
-            if (FinalWork is int fw) yield return (fw, FinalWorkType is { Length: > 0 } ? FinalWorkType : "итоговая");
+            if (FinalWork is int fw) yield return (fw, FinalWorkType == 1 ? FinalTestLabel : FinalWorkLabel);
         }
     }
 }
@@ -129,9 +169,9 @@ public class Snapshot
     {
         get
         {
-            if (Visits.Count == 0) return 0;
-            int here = Visits.Count(v => v.StatusWas is 1 or 2);
-            return 100.0 * here / Visits.Count;
+            var lessons = Visits.Where(v => v.HasAttendance).ToList(); // итоговые контрольные — не занятия
+            if (lessons.Count == 0) return 0;
+            return 100.0 * lessons.Count(v => v.StatusWas is 1 or 2) / lessons.Count;
         }
     }
 
